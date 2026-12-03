@@ -79,6 +79,13 @@ drawing. Textures from unchanged files are shared, not loaded again. The old cop
 mods stay in memory until the game closes, because command buffers in flight may still use
 them.
 
+## Decensor
+
+RabbitFX's decensor is always on. Endfield's character shaders fade pixels out, dithered, when
+the larger of two of the character's fade values is high; RabbitFX removes that discard on DX11.
+Here each shader with that fade is created with the larger value reading 0. The fade a character
+swaps in with, and alpha tests sharing the discard, still work.
+
 ## Reporting a problem
 
 Open an [issue](../../issues) with `efmivulkan.log` attached. The log names each mod component

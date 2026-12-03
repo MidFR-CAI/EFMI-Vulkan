@@ -394,6 +394,7 @@ struct PipelineInfo {
 };
 // What each shader module declares, from its SPIR-V, for the pipelines made from it.
 std::mutex g_moduleMu;
+std::atomic<uint64_t> g_decensored{0};  // Shader modules the decensor changed.
 std::unordered_map<VkShaderModule, std::shared_ptr<const std::vector<spirv::Resource>>>* g_modules =
     new std::unordered_map<VkShaderModule, std::shared_ptr<const std::vector<spirv::Resource>>>();
 // Vertex attributes of each pipeline, only for the dump of a replaced draw.
@@ -1488,11 +1489,56 @@ uint32_t VertexFormatBytes(VkFormat f) {
     return 0;
 }
 
+// With a file named "dumpshaders" in the log folder, fragment shaders that can discard are
+// saved to spirv\<hash>.spv, to study the game's shaders (the censor discard RabbitFX removes).
+void DumpDiscardingShader(const uint32_t* code, size_t words) {
+    static const bool on = GetFileAttributesW((LogDir() + L"\\dumpshaders").c_str()) != INVALID_FILE_ATTRIBUTES;
+    if (!on || words < 5 || code[0] != 0x07230203) return;
+    bool fragment = false, discards = false;
+    for (size_t at = 5; at < words;) {
+        const uint32_t count = code[at] >> 16, op = code[at] & 0xffff;
+        if (!count || at + count > words) return;
+        if (op == 15 && count >= 2 && code[at + 1] == 4) fragment = true;  // OpEntryPoint Fragment.
+        if (op == 252 || op == 4416 || op == 5380) discards = true;       // OpKill, OpTerminateInvocation, OpDemoteToHelperInvocation.
+        at += count;
+    }
+    if (!fragment || !discards) return;
+    uint64_t h = 1469598103934665603ull;
+    const uint8_t* bytes = reinterpret_cast<const uint8_t*>(code);
+    for (size_t i = 0; i < words * 4; ++i) h = (h ^ bytes[i]) * 1099511628211ull;
+    const std::wstring dir = LogDir() + L"\\spirv";
+    CreateDirectoryW(dir.c_str(), nullptr);
+    wchar_t name[32];
+    swprintf_s(name, L"\\%016llx.spv", static_cast<unsigned long long>(h));
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, (dir + name).c_str(), L"wb") || !f) return;
+    fwrite(code, 4, words, f);
+    fclose(f);
+}
+
+// RabbitFX's decensor, always on (spirv.h, RemoveCensorFade): a module with Endfield's censor
+// fade is created from a copy of its code with the fade removed.
 VKAPI_ATTR VkResult VKAPI_CALL CreateShaderModule(VkDevice device, const VkShaderModuleCreateInfo* info, const VkAllocationCallbacks* alloc,
                                                   VkShaderModule* module) {
+    std::vector<uint32_t> patched;
+    VkShaderModuleCreateInfo patchedInfo;
+    Guard("Decensor", [&] {
+        if (!info || !info->pCode || info->codeSize < 20) return;
+        patched.assign(info->pCode, info->pCode + info->codeSize / 4);
+        if (spirv::RemoveCensorFade(patched) > 0) {
+            patchedInfo = *info;
+            patchedInfo.pCode = patched.data();
+            if (g_decensored.fetch_add(1) == 0) LogInfo("decensor: Endfield's censor fade removed from shaders as they are created");
+        } else {
+            patched.clear();
+        }
+    });
+    if (!patched.empty()) info = &patchedInfo;
     const VkResult r = Device(device)->CreateShaderModule(device, info, alloc, module);
     if (r == VK_SUCCESS) {
         Guard("CreateShaderModule", [&] {
+            DumpDiscardingShader(info->pCode, info->codeSize / 4);
+
             auto resources = std::make_shared<const std::vector<spirv::Resource>>(spirv::Resources(info->pCode, info->codeSize / 4));
             std::lock_guard lock(g_moduleMu);
             (*g_modules)[*module] = std::move(resources);

@@ -22,4 +22,13 @@ struct Resource {
 // Empty when the code is not SPIR-V.
 std::vector<Resource> Resources(const uint32_t* code, size_t words);
 
+// RabbitFX's decensor, for Endfield's Vulkan shaders. Character shaders discard pixels,
+// dithered by screen-position noise, when min(A, 1 - max(f1, f2) - noise) < 0: f1 and f2
+// are two fade values of the character's instance config. RabbitFX removes the discard on
+// DX11 where it finds that max of two constant-buffer values. Here only the max is made to
+// read 0, so the censor fade never fires while A (the dissolve when characters swap in)
+// and any alpha test sharing the discard still work. Edits code in place; returns how
+// many such max operations it changed (0: the module is left as it was).
+int RemoveCensorFade(std::vector<uint32_t>& code);
+
 }  // namespace efmivulkan::spirv

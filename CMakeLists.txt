@@ -81,6 +81,7 @@ target_link_libraries(test_hash PRIVATE efmivulkan_core)
 # The SPIR-V reader: which buffers a shader declares.
 add_executable(test_spirv tests/test_spirv.cpp)
 target_link_libraries(test_spirv PRIVATE efmivulkan_core)
+target_compile_definitions(test_spirv PRIVATE EFMI_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
 
 # Auto-fix's analysis and ini rewriting.
 add_executable(test_autofix tests/test_autofix.cpp)

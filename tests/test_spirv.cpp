@@ -1,5 +1,9 @@
 // The SPIR-V reader: which buffers a shader module declares, at which set and binding.
 #include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
 #include <vector>
 
 #include "spirv.h"
@@ -14,7 +18,15 @@ static void Check(bool ok, const char* what) {
 
 static uint32_t Op(uint32_t count, uint32_t op) { return count << 16 | op; }
 
-int main() {
+static std::vector<uint32_t> ReadSpirv(const std::string& path) {
+    std::ifstream f(path, std::ios::binary);
+    std::vector<char> bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    std::vector<uint32_t> code(bytes.size() / 4);
+    if (!code.empty()) memcpy(code.data(), bytes.data(), code.size() * 4);
+    return code;
+}
+
+int main(int argc, char** argv) {
     // A uniform buffer (Block, Uniform) at set 1 binding 3, a storage buffer (StorageBuffer) at
     // set 2 binding 5, an older storage buffer (BufferBlock, Uniform) at set 0 binding 1, and a
     // variable with no binding (an input).
@@ -52,6 +64,36 @@ int main() {
     Check(has({2, 5, Kind::kStorageBuffer}), "storage buffer at set 2 binding 5");
     Check(has({0, 1, Kind::kStorageBuffer}), "BufferBlock storage buffer at set 0 binding 1");
     Check(Resources(nullptr, 0).empty() && Resources(code.data(), 3).empty(), "not SPIR-V: nothing");
+
+    // The decensor, on real Endfield shaders (saved by the layer's dumpshaders option).
+    std::vector<uint32_t> censor = ReadSpirv(EFMI_TEST_DATA "/censor_fade_ps.spv");
+    const std::vector<uint32_t> before = censor;
+    Check(!censor.empty() && RemoveCensorFade(censor) == 1, "censor fade: the max of the two fade values is patched");
+    Check(censor.size() == before.size() && Resources(censor.data(), censor.size()) == Resources(before.data(), before.size()),
+          "censor fade: same size, same resources");
+    size_t diff = 0;
+    for (size_t i = 0; i < censor.size(); ++i) diff += censor[i] != before[i];
+    Check(diff == 2, "censor fade: only the max's two operands change");
+    Check(RemoveCensorFade(censor) == 0, "censor fade: patching twice changes nothing more");
+    std::vector<uint32_t> alpha = ReadSpirv(EFMI_TEST_DATA "/alpha_test_ps.spv");
+    const std::vector<uint32_t> alphaBefore = alpha;
+    Check(!alpha.empty() && RemoveCensorFade(alpha) == 0 && alpha == alphaBefore, "alpha test only: left alone");
+    std::vector<uint32_t> notSpirv = {1, 2, 3};
+    Check(RemoveCensorFade(notSpirv) == 0, "not SPIR-V: left alone");
+
+    // test_spirv <folder of .spv>: how many modules the decensor would change.
+    if (argc > 1) {
+        int files = 0, patched = 0, maxes = 0;
+        for (const auto& e : std::filesystem::directory_iterator(argv[1])) {
+            if (e.path().extension() != ".spv") continue;
+            std::vector<uint32_t> c = ReadSpirv(e.path().string());
+            const int n = RemoveCensorFade(c);
+            ++files;
+            patched += n > 0;
+            maxes += n;
+        }
+        printf("%d modules, %d patched, %d max operations changed\n", files, patched, maxes);
+    }
     printf(g_failed ? "%d FAILED\n" : "all passed\n", g_failed);
     return g_failed ? 1 : 0;
 }
