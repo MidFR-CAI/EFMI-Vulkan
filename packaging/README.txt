@@ -62,6 +62,13 @@ delete the ini and rename the .BAK back. What was changed, and what could not be
 is in %USERPROFILE%\efmivulkan\autofix.log. The fixed mods are reloaded straight away.
 
 
+Decensor
+--------
+RabbitFX's decensor is built in and always on. Endfield fades characters out, dithered, in
+some situations; RabbitFX removes that fade on DirectX 11, and EFMIVulkan does the same as
+the game creates its shaders. The fade a character swaps in with still works.
+
+
 Reload
 ------
 Shift+F10 (or R in the EFMIVulkan window) reads your Mods folder again: new, edited and
