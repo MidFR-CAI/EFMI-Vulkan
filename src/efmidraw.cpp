@@ -128,7 +128,7 @@ std::mutex g_reloadMu;  // One load at a time.
 std::mutex g_logMu;
 std::set<std::tuple<const Runtime*, size_t, int>>* g_logged = new std::set<std::tuple<const Runtime*, size_t, int>>();
 
-enum Reason { kGpuPosed, kInstanced, kStride, kNoBuffer, kNoPipeline, kReplaced, kTextures, kOtherBones, kNoBones, kRingFull, kSkeleton, kRecords, kUnidentified, kTrimming, kSlots, kEffectPass, kLodRemap };
+enum Reason { kGpuPosed, kInstanced, kStride, kNoBuffer, kNoPipeline, kReplaced, kTextures, kOtherBones, kNoBones, kRingFull, kSkeleton, kRecords, kUnidentified, kTrimming, kSlots, kEffectPass, kLodRemap, kExtended };
 
 void LogOnce(const Runtime* rt, size_t component, Reason reason, const char* fmt, ...) {
     // Called on every matched draw: each thread skips what it has seen without a lock.
@@ -854,6 +854,18 @@ void MakeTrimmed(Runtime* rt, Trimmed* t) {
 }
 
 // The trimmed copy of a buffer, or null while it is being made (or cannot be).
+// "bytes 0-7, 16-19": what a pipeline reads of a vertex binding, for the log.
+std::string DescribeLayout(const AttributeLayout* layout) {
+    if (!layout || !layout->count) return "attributes unknown";
+    std::string out = "bytes ";
+    for (uint8_t a = 0; a < layout->count; ++a) {
+        char span[32];
+        snprintf(span, sizeof(span), "%s%u-%u", a ? ", " : "", layout->spans[a].offset, layout->spans[a].offset + layout->spans[a].size - 1);
+        out += span;
+    }
+    return out;
+}
+
 const GpuBuffer* TrimmedOf(Runtime* rt, int source, uint32_t stride, const AttributeLayout* repack = nullptr) {
     const bool repacked = repack && repack->count;
     for (Trimmed& t : rt->trimmed) {
@@ -1262,19 +1274,44 @@ bool TryReplace(VkCommandBuffer cb, const Draw& draw, const BindState& state) {
             for (uint8_t a = 0; layout && a < layout->count; ++a) packed += layout->spans[a].size;
             bool repack = !pad && layout && layout->count && strides[b] > rt->gpu[vb].stride && packed == rt->gpu[vb].stride;
             // A pass reading only some of those attributes (the same stride): the copy another
-            // pass's full layout made, when it has every attribute this one reads.
+            // pass's full layout made, when it has every attribute this one reads. Or a pass
+            // reading more than DX11 has (Laevatain's boots: bytes 8-15 of 20, which the mod's
+            // 12 do not hold): that copy too, whose bytes the mod has no data for are zero, as
+            // in the game's own exports that have them (her skirt).
             if (!pad && !repack && layout && layout->count && strides[b] > rt->gpu[vb].stride) {
+                const auto same = [](const AttributeLayout::Span& x, const AttributeLayout::Span& y) { return x.offset == y.offset && x.size == y.size; };
+                const auto apart = [](const AttributeLayout::Span& x, const AttributeLayout::Span& y) {
+                    return x.offset + x.size <= y.offset || y.offset + y.size <= x.offset;
+                };
                 for (const Trimmed& tr : rt->trimmed) {
                     if (tr.source != vb || tr.stride != strides[b] || !tr.repack.count) continue;
                     bool covered = true;
                     for (uint8_t a = 0; a < layout->count && covered; ++a) {
                         bool has = false;
-                        for (uint8_t q = 0; q < tr.repack.count; ++q) {
-                            has |= tr.repack.spans[q].offset == layout->spans[a].offset && tr.repack.spans[q].size == layout->spans[a].size;
-                        }
+                        for (uint8_t q = 0; q < tr.repack.count; ++q) has |= same(tr.repack.spans[q], layout->spans[a]);
                         covered = has;
                     }
-                    if (covered) {
+                    // Every attribute of the copy read here, and the others read only zeros.
+                    bool extended = !covered;
+                    for (uint8_t q = 0; q < tr.repack.count && extended; ++q) {
+                        bool has = false;
+                        for (uint8_t a = 0; a < layout->count; ++a) has |= same(tr.repack.spans[q], layout->spans[a]);
+                        extended = has;
+                    }
+                    for (uint8_t a = 0; a < layout->count && extended; ++a) {
+                        bool ours = false, overlaps = false;
+                        for (uint8_t q = 0; q < tr.repack.count; ++q) {
+                            ours |= same(tr.repack.spans[q], layout->spans[a]);
+                            overlaps |= !apart(tr.repack.spans[q], layout->spans[a]);
+                        }
+                        extended = ours || !overlaps;
+                    }
+                    if (extended && log) {
+                        LogOnce(rt, t.component, kExtended,
+                                "vertex binding %u: a pass reads %s of %u bytes, the mod has %u; the attributes it lacks are zero (%s from the mod)", b,
+                                DescribeLayout(layout).c_str(), strides[b], rt->gpu[vb].stride, DescribeLayout(&tr.repack).c_str());
+                    }
+                    if (covered || extended) {
                         layout = &tr.repack;
                         repack = true;
                         break;
@@ -1284,14 +1321,16 @@ bool TryReplace(VkCommandBuffer cb, const Draw& draw, const BindState& state) {
             if ((pad || repack || strides[b] < rt->gpu[vb].stride) && strides[b] % 4 == 0 && rt->gpu[vb].mapped) {
                 const GpuBuffer* trimmed = TrimmedOf(rt, vb, strides[b], repack ? layout : nullptr);
                 if (!trimmed && log) {
-                    LogOnce(rt, t.component, kTrimming, "vertex binding %u: the game reads stride %u, the mod has %u; a trimmed copy is being made", b,
-                            strides[b], rt->gpu[vb].stride);
+                    LogOnce(rt, t.component, kTrimming, "vertex binding %u: the game reads stride %u (%s, %u colour targets), the mod has %u; a %s copy is being made", b,
+                            strides[b], DescribeLayout(layout).c_str(), state.colorTargets, rt->gpu[vb].stride, repack ? "repacked" : "trimmed");
                 }
                 return trimmed;
             }
             if (log) {
-                LogOnce(rt, t.component, kStride, "vertex binding %u has stride %u in the game (attributes read up to byte %u), %u in the mod; the game's mesh is drawn",
-                        b, strides[b], state.pipelineExtents ? state.pipelineExtents[b] : 0, rt->gpu[vb].stride);
+                LogOnce(rt, t.component, kStride,
+                        "vertex binding %u has stride %u in the game (%s, read up to byte %u, %u colour targets), %u in the mod; the game's mesh is drawn", b,
+                        strides[b], DescribeLayout(layout).c_str(), state.pipelineExtents ? state.pipelineExtents[b] : 0, state.colorTargets,
+                        rt->gpu[vb].stride);
             }
             return nullptr;
         };

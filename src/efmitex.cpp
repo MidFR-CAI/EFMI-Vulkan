@@ -1058,11 +1058,16 @@ uint32_t Bind(VkCommandBuffer cb, const BoundSet* sets, const std::map<uint32_t,
                 if (options && describe()) {
                     static std::mutex slotMu;
                     static std::set<uint64_t>* slotsLogged = new std::set<uint64_t>();
+                    // A budget per mod component, so a crowd of mods early on does not use up the
+                    // log before a character who comes on screen later.
+                    static std::map<uint64_t, uint32_t>* perDraw = new std::map<uint64_t, uint32_t>();
                     bool first;
                     {
                         std::lock_guard lock(slotMu);
-                        first = slotsLogged->size() < 8000 &&
+                        uint32_t& count = (*perDraw)[options->drawKey];
+                        first = count < 96 && slotsLogged->size() < 200000 &&
                                 slotsLogged->insert(StickyKey(*options, i, e.offset, k) ^ (uint64_t(hash) << 20) ^ uint64_t(use + 1)).second;
+                        count += first;
                     }
                     if (first) {
                         LogInfo("slot: draw %016llx pass %016llx set %u at %u: %ux%u format %u, hash %08x -> %s%d", (unsigned long long)options->drawKey,
