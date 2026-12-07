@@ -1078,7 +1078,19 @@ bool TryReplace(VkCommandBuffer cb, const Draw& draw, const BindState& state) {
         efmibones::BoneBinding bones;
         const bool skeletal = rt->hasSkeleton && c.componentId >= 0 && (c.gpuPosed || c.readOnly);
         const bool wantBones = skeletal || (rt->recordCount && (!list.recordIds.empty() || crossDraws));
-        const bool boneBinding = draw.firstInstance == 0 && state.sets && efmibones::FindBoneBinding(state.sets, &bones, state.vsResources);
+        // The instance config, read once from the game's memory (slow for the CPU to read in
+        // pieces): every check and copy below reads this.
+        alignas(16) uint8_t configCopy[efmibones::kConfigBytes];
+        const bool boneBinding = [&] {
+            ScopeTime time("  mod: find bones");
+            if (!(draw.firstInstance == 0 && state.sets && efmibones::FindBoneBinding(state.sets, &bones, state.vsResources))) return false;
+            if (bones.config && bones.configAvailable >= efmibones::kConfigBytes) {
+                ReadGpuMemory(configCopy, bones.config, sizeof(configCopy));
+                bones.liveConfig = bones.config;
+                bones.config = configCopy;
+            }
+            return true;
+        }();
         // CommandListMergedSkeleton_DetectBoneDataSource: a skinned component's draw that does
         // not keep its bones the usual way (an effect pass) is left to the game, as EFMI leaves
         // a mesh it cannot pose. Read the usual way, its config and bones are garbage: the
@@ -1119,8 +1131,10 @@ bool TryReplace(VkCommandBuffer cb, const Draw& draw, const BindState& state) {
         // EFMI's spatial identification of this instance: skipped on its object's first frame,
         // the game's draw until identified, the mod's once identified.
         uint32_t slot = 0;
-        const Override what =
-            Identify(rt, c.componentId, boneBinding ? bones.config : nullptr, g_stats.presents.load(std::memory_order_relaxed), &slot, unique);
+        const Override what = [&] {
+            ScopeTime time("  mod: identify");
+            return Identify(rt, c.componentId, boneBinding ? bones.config : nullptr, g_stats.presents.load(std::memory_order_relaxed), &slot, unique);
+        }();
         g_identified[static_cast<int>(what)].fetch_add(1, std::memory_order_relaxed);
         if (what == Override::kSkip) {
             skip = true;
@@ -1132,9 +1146,12 @@ bool TryReplace(VkCommandBuffer cb, const Draw& draw, const BindState& state) {
         }
         // Bones are imported at the mod's draws only (CommandListMergedSkeleton_Apply).
         const bool haveBones = wantBones && boneBinding;
-        if (haveBones && skeletal) efmibones::Import(cb, &rt->skeleton, static_cast<uint32_t>(c.componentId), c.lod, bones, slot, bones.config);
-        if (haveBones) {
-            for (const int id : list.recordIds) efmibones::Import(cb, &rt->records, static_cast<uint32_t>(id), 0, bones, slot, bones.config);
+        {
+            ScopeTime importTime("  mod: import bones");
+            if (haveBones && skeletal) efmibones::Import(cb, &rt->skeleton, static_cast<uint32_t>(c.componentId), c.lod, bones, slot, bones.config);
+            if (haveBones) {
+                for (const int id : list.recordIds) efmibones::Import(cb, &rt->records, static_cast<uint32_t>(id), 0, bones, slot, bones.config);
+            }
         }
         if (g_hideReplaced.load(std::memory_order_relaxed)) return true;
         // The game textures the mod's draw list names, its ini overrides, and RabbitFX's.
@@ -1232,6 +1249,7 @@ bool TryReplace(VkCommandBuffer cb, const Draw& draw, const BindState& state) {
             }
         }
 
+        ScopeTime fitTime("  mod: fit buffers and draw");
         // Every binding the pipeline reads needs a mod buffer of the same stride, in each draw.
         uint32_t used = 0, strides[kMaxBindings]{};
         for (uint32_t b = 0; b < kMaxBindings; ++b) {
@@ -1361,6 +1379,7 @@ bool TryReplace(VkCommandBuffer cb, const Draw& draw, const BindState& state) {
                 const GpuBuffer& bl = rt->gpu[first.vb[2]];
                 skin = {p.mapped, p.stride, bl.mapped, bl.stride, std::min(p.size / p.stride, bl.size / bl.stride)};
             }
+            ScopeTime redirectTime("  mod: redirect bones");
             if (!efmibones::Redirect(cb, &rt->skeleton, static_cast<uint32_t>(c.componentId), c.lod, palette, bones, slot, bones.config, patches,
                                      &skin)) {
                 LogOnce(rt, t.component, kRingFull, "the bone ring is full this frame; the game's mesh is drawn");
@@ -1403,7 +1422,10 @@ bool TryReplace(VkCommandBuffer cb, const Draw& draw, const BindState& state) {
                         c.section.c_str(), list.rabbit[0], list.rabbit[1], list.rabbit[2]);
             }
         }
-        const uint32_t swapped = state.sets && anyOwn ? efmitex::Bind(cb, state.sets, replace, patches, patchCount, &options) : 0;
+        const uint32_t swapped = [&] {
+            ScopeTime time("  mod: bind sets");
+            return state.sets && anyOwn ? efmitex::Bind(cb, state.sets, replace, patches, patchCount, &options) : 0u;
+        }();
         if (patchCount) {
             const uint32_t needed = (1u << patches[0].set) | (1u << patches[1].set);
             if ((swapped & needed) != needed) {

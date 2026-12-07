@@ -1098,7 +1098,8 @@ VKAPI_ATTR void VKAPI_CALL CmdDrawIndexed(VkCommandBuffer cb, uint32_t indexCoun
         if (!s->indexKey) return;
         const efmi::IndexedDraw indexed{s->indexKey, s->indexBytes, indexCount, instanceCount, firstIndex, firstInstance, vertexOffset, s->indexMapped};
         if (autofix::Recording() && efmi::AnyModHasIndexCount(indexCount)) CaptureForAutofix(s, indexed);
-        const uint32_t hash = efmi::OnIndexedDraw(indexed);
+        uint32_t hash = 0;
+        Guard("  of which matching", [&] { hash = efmi::OnIndexedDraw(indexed); });
         if (!hash) return;
         const efmidraw::BindState state{s->indexBuffer, s->indexOffset, s->indexType, s->vb, s->pipeline.strides, s->pipeline.dynamicStride,
                                         s->pipeline.keepGame, s->sets,
@@ -1106,7 +1107,9 @@ VKAPI_ATTR void VKAPI_CALL CmdDrawIndexed(VkCommandBuffer cb, uint32_t indexCoun
                                         s->pipeline.colorTargets, s->pipeline.depthWrite, reinterpret_cast<uint64_t>(s->pipeline.handle),
                                         s->pipeline.extents, s->pipeline.layouts, s->pipeline.vsResources.get()};
         DumpReplacedDraw(s, hash, indexCount, firstIndex, vertexOffset, firstInstance);  // Before: the mod's draw changes nothing it reads.
-        replaced = efmidraw::TryReplace(cb, {hash, indexCount, instanceCount, firstInstance, firstIndex, vertexOffset}, state);
+        Guard("  of which mod draws", [&] {
+            replaced = efmidraw::TryReplace(cb, {hash, indexCount, instanceCount, firstInstance, firstIndex, vertexOffset}, state);
+        });
     });
     if (!replaced) Device(cb)->CmdDrawIndexed(cb, indexCount, instanceCount, firstIndex, vertexOffset, firstInstance);
 }

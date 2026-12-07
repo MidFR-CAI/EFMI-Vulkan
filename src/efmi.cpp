@@ -2,6 +2,7 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <map>
@@ -207,7 +208,46 @@ void RequestCapture() {
     g_capture.compare_exchange_strong(idle, Capture::kArmed);
 }
 
+// Our hooks' time since the last stats line, per frame, the costliest first.
+void LogHookTimes() {
+    if (!TimingOn()) return;
+    static uint64_t lastTicks[kHookTimes]{}, lastCalls[kHookTimes]{}, lastPresents = 0, lastAt = 0;
+    LARGE_INTEGER freq;
+    QueryPerformanceFrequency(&freq);
+    const uint64_t presents = g_stats.presents.load(), now = Ticks();
+    const uint64_t frames = presents - lastPresents;
+    const double seconds = lastAt ? double(now - lastAt) / double(freq.QuadPart) : 0;
+    lastPresents = presents;
+    lastAt = now;
+    struct Row { const char* where; double ms; uint64_t calls; };
+    std::vector<Row> rows;
+    double total = 0;
+    for (size_t k = 0; k < kHookTimes; ++k) {
+        const char* where = g_hookTimes[k].where.load();
+        if (!where) continue;
+        const uint64_t ticks = g_hookTimes[k].ticks.load(), calls = g_hookTimes[k].calls.load();
+        const uint64_t dt = ticks - lastTicks[k], dc = calls - lastCalls[k];
+        lastTicks[k] = ticks;
+        lastCalls[k] = calls;
+        if (!frames || !dc) continue;
+        const double ms = 1000.0 * double(dt) / double(freq.QuadPart) / double(frames);
+        rows.push_back({where, ms, dc / frames});
+        if (where[0] != ' ') total += ms;  // "  of which ...": inside another hook's time.
+    }
+    if (!frames || seconds <= 0) return;
+    std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.ms > b.ms; });
+    char line[2048];
+    int at = snprintf(line, sizeof(line), "layer time: %.1f fps (%.1f ms a frame); %.2f ms a frame in our hooks:", frames / seconds,
+                      1000.0 * seconds / frames, total);
+    for (size_t r = 0; r < rows.size() && r < 16 && at > 0 && at < static_cast<int>(sizeof(line)); ++r) {
+        at += snprintf(line + at, sizeof(line) - at, " %s %.2f ms (%llu calls)%s", rows[r].where, rows[r].ms, (unsigned long long)rows[r].calls,
+                       r + 1 < rows.size() && r < 15 ? "," : "");
+    }
+    LogInfo("%s", line);
+}
+
 void LogStats() {
+    LogHookTimes();
     const auto ib = ibregion::GetStats();
     LogInfo("stats: presents=%llu indexed draws=%llu indirect=%llu; draws with a mod index count %llu, region matches %llu; "
             "kept uploads %zu (%zu MB), region hashes %zu, never seen %zu",

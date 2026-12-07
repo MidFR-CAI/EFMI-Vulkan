@@ -127,6 +127,9 @@ struct BoneBinding {
     uint32_t configSet = 0, configBinding = 0, configElement = 0;
     const uint8_t* config = nullptr;  // Instance 0's rows, mapped.
     uint64_t configAvailable = 0;     // Bytes mapped from config on (at most the block's 64 KB).
+    // Where config was read from, when config points at a copy of it (efmidraw: one read of
+    // the game's memory a draw, the rest from the copy).
+    const uint8_t* liveConfig = nullptr;
     uint32_t bonesSet = 0, bonesBinding = 0, bonesElement = 0;
     const uint8_t* bones = nullptr;   // Row 0, mapped.
     uint64_t boneRows = 0;

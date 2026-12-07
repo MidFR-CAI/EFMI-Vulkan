@@ -7,6 +7,7 @@
 #include <sstream>
 #include <string>
 
+#include "common.h"
 #include "hash.h"
 #include "shapekeys.h"
 #include "skeleton.h"
@@ -25,6 +26,23 @@ static void Expect(const char* name, uint32_t got, uint32_t want) {
 }
 
 int main() {
+    // ReadGpuMemory: the same bytes as memcpy, for every size and both alignments.
+    {
+        alignas(16) uint8_t source[512];
+        for (int i = 0; i < 512; ++i) source[i] = static_cast<uint8_t>(i * 7 + 3);
+        bool same = true;
+        for (size_t start : {size_t(0), size_t(16), size_t(3)}) {
+            for (size_t n = 0; n <= 300; ++n) {
+                uint8_t a[320], b[320];
+                memset(a, 0xcd, sizeof(a));
+                memset(b, 0xcd, sizeof(b));
+                memcpy(a, source + start, n);
+                efmivulkan::ReadGpuMemory(b, source + start, n);
+                same = same && !memcmp(a, b, sizeof(a));
+            }
+        }
+        Expect("ReadGpuMemory equals memcpy", same ? 1u : 0u, 1u);
+    }
     // Standard CRC-32C check value.
     Expect("crc32c('123456789')", Crc32c(0, "123456789", 9), 0xe3069283);
 

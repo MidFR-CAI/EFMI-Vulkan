@@ -171,14 +171,36 @@ void CaptureImport(Job& j, const uint8_t* bones, uint64_t boneRows) {
     const uint32_t count = c.offset < s.bones ? std::min(c.count, s.bones - c.offset) : 0;
     j.hasCurrent = current >= kStaticRows;
     j.hasPrevious = previous >= kStaticRows;
+    // The game's bones are in memory it maps for the GPU, slow for the CPU to read in small
+    // pieces: the rows the component's bones span are read in one go (ReadGpuMemory).
+    uint32_t lowest = UINT32_MAX, highest = 0;
+    for (uint32_t b = 0; b < count; ++b) {
+        const uint32_t source = remap ? (b < remap->size() ? (*remap)[b] : b) : b;
+        lowest = std::min(lowest, source);
+        highest = std::max(highest, source);
+    }
+    thread_local std::vector<uint8_t> span;
     const auto read = [&](std::vector<float>& to, uint32_t start) {
         to.assign(size_t(count) * 12, NAN);
+        if (!count) return;
+        // The rows of bones lowest to highest, as far as the buffer goes.
+        const uint64_t first = uint64_t(start) + 3 + 3ull * lowest;
+        const uint64_t end = std::min<uint64_t>(uint64_t(start) + 3 + 3ull * highest + 3, boneRows);
+        const bool bulk = first < end && (end - first) * 16 <= 256 * 1024;
+        if (bulk) {
+            span.resize(size_t(end - first) * 16);
+            ReadGpuMemory(span.data(), bones + first * 16, span.size());
+        }
         for (uint32_t b = 0; b < count; ++b) {
             const uint32_t source = remap ? (b < remap->size() ? (*remap)[b] : b) : b;
             const uint64_t row = uint64_t(start) + 3 + 3ull * source;
             if (row + 3 > boneRows) continue;
             float* dst = &to[size_t(b) * 12];
-            memcpy(dst, bones + row * 16, 48);
+            if (bulk) {
+                memcpy(dst, span.data() + (row - first) * 16, 48);
+            } else {
+                ReadGpuMemory(dst, bones + row * 16, 48);
+            }
             if (scale != 1.0f) {
                 for (int k = 0; k < 12; ++k) dst[k] *= scale;
             }
@@ -540,13 +562,16 @@ bool UsualBones(const BoneBinding& b, uint32_t sampleBones, std::string* why) {
     }
     const uint32_t first = Row5(b.config, 0);
     if (first < kStaticRows || !b.bones) return true;  // No skeleton of its own: nothing more to tell.
-    for (uint32_t i = 0; i < sampleBones; ++i) {
-        const uint64_t row = uint64_t(first) + 3 + 3ull * i;
-        if (row + 3 > b.boneRows) break;
-        float m[12];
-        memcpy(m, b.bones + row * 16, sizeof(m));
-        for (float v : m) {
-            if (!std::isfinite(v)) return fail("bone not a number", float(i));
+    // Read in one go: the game's bones are in memory slow for the CPU to read in pieces.
+    const uint64_t firstRow = uint64_t(first) + 3;
+    const uint32_t readable = firstRow >= b.boneRows ? 0 : static_cast<uint32_t>(std::min<uint64_t>(sampleBones, (b.boneRows - firstRow) / 3));
+    float sample[16 * 12];
+    const uint32_t n = std::min<uint32_t>(readable, 16);
+    if (n) ReadGpuMemory(sample, b.bones + firstRow * 16, size_t(n) * 48);
+    for (uint32_t i = 0; i < n; ++i) {
+        const float* m = &sample[size_t(i) * 12];
+        for (int k = 0; k < 12; ++k) {
+            if (!std::isfinite(m[k])) return fail("bone not a number", float(i));
         }
         if (std::fabs(m[3]) > 50.0f || std::fabs(m[7]) > 50.0f || std::fabs(m[11]) > 50.0f) return fail("bone translation past 50 m", m[3], m[7], m[11]);
     }
@@ -670,7 +695,7 @@ void ObserveLod(Skeleton* s, uint32_t component, int lod, const BoneBinding& b) 
             sample.bones.resize(size_t(i) * 12);
             break;
         }
-        memcpy(&sample.bones[size_t(i) * 12], b.bones + row * 16, 48);
+        ReadGpuMemory(&sample.bones[size_t(i) * 12], b.bones + row * 16, 48);
     }
     std::lock_guard lock(s->mu);
     const size_t base = size_t(component) * kMaxLods;
@@ -756,7 +781,7 @@ void Import(VkCommandBuffer cb, Skeleton* s, uint32_t component, int lod, const 
     j.slot = slot;
     j.liveBones = b.bones;
     j.boneRows = b.boneRows;
-    j.liveConfig = config;
+    j.liveConfig = b.liveConfig ? b.liveConfig : config;
     if (g_mode.load(std::memory_order_relaxed) & 4) {
         // Read at submit (CycleMode bit 4): in recorded order with the fills, from the game's
         // memory as it is then.
@@ -787,7 +812,7 @@ bool Redirect(VkCommandBuffer cb, Skeleton* s, uint32_t component, int lod, cons
     j.component = component;
     j.lod = lod;
     memcpy(j.config.data(), config, kConfigBytes);
-    j.liveConfig = config;
+    j.liveConfig = b.liveConfig ? b.liveConfig : config;
     if (check) j.skin = *check;
     j.palette = palette;
     j.configAt = configAt;
