@@ -27,7 +27,8 @@ constexpr size_t kMaxDraws = 100000, kMaxStored = 400000;
 
 std::atomic<Phase> g_phase{Phase::kIdle};
 std::atomic<bool> g_applyWanted{false};
-std::atomic<bool> g_fixAfterCapture{false};  // RequestFix: apply as soon as the capture is kept.
+enum class CaptureMode { kPreview, kBatch, kCurrent };
+CaptureMode g_mode = CaptureMode::kPreview;  // Published by the transition to kSettling.
 int g_frames = 0;  // Present thread only.
 std::mutex g_mu;
 std::vector<CapturedDraw>* g_draws = new std::vector<CapturedDraw>();   // The capture under way.
@@ -48,6 +49,7 @@ bool WriteAll(const std::wstring& path, const std::string& text) {
     std::ofstream f(path, std::ios::binary | std::ios::trunc);
     if (!f) return false;
     f.write(text.data(), static_cast<std::streamsize>(text.size()));
+    f.close();
     return static_cast<bool>(f);
 }
 
@@ -163,8 +165,15 @@ void Run(std::vector<CapturedDraw> draws, uint32_t captures, bool apply) {
             continue;
         }
         const std::wstring backup = mod.ini + L" " + Stamp() + L".BAK";
-        if (!CopyFileW(mod.ini.c_str(), backup.c_str(), TRUE) || !WriteAll(mod.ini, fixed)) {
-            report += "  could not write " + ToUtf8(mod.ini) + " (error " + std::to_string(GetLastError()) + "); nothing changed\r\n";
+        if (!CopyFileW(mod.ini.c_str(), backup.c_str(), TRUE)) {
+            report += "  could not back up " + ToUtf8(mod.ini) + "\r\n";
+            continue;
+        }
+        const std::wstring temporary = backup + L".tmp";
+        if (!WriteAll(temporary, fixed) ||
+            !MoveFileExW(temporary.c_str(), mod.ini.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            DeleteFileW(temporary.c_str());
+            report += "  could not write " + ToUtf8(mod.ini) + "\r\n";
             continue;
         }
         ++fixedMods;
@@ -209,21 +218,24 @@ void Run(std::vector<CapturedDraw> draws, uint32_t captures, bool apply) {
 
 }  // namespace
 
-void RequestCapture() {
-    Phase idle = Phase::kIdle;
-    if (g_phase.compare_exchange_strong(idle, Phase::kSettling)) {
+static void StartCapture(CaptureMode mode) {
+    std::lock_guard lock(g_mu);
+    if (g_phase.load() == Phase::kIdle && !g_applyWanted.load()) {
+        g_mode = mode;
+        g_phase.store(Phase::kSettling);
         LogInfo("auto-fix: mods off for a moment, capturing the game's own characters");
     }
 }
+
+void RequestCapture() { StartCapture(CaptureMode::kPreview); }
 
 void RequestApply() {
     g_applyWanted.store(true);
     LogInfo("auto-fix: fixing from the kept captures");
 }
 
-void RequestFix() {
-    g_fixAfterCapture.store(true);
-    RequestCapture();
+void RequestFix(bool currentOnly) {
+    StartCapture(currentOnly ? CaptureMode::kCurrent : CaptureMode::kBatch);
 }
 
 bool ModsOff() {
@@ -235,29 +247,29 @@ bool Recording() { return g_phase.load(std::memory_order_relaxed) == Phase::kRec
 
 void OnDraw(CapturedDraw&& draw) {
     std::lock_guard lock(g_mu);
-    if (g_draws->size() < kMaxDraws) g_draws->push_back(std::move(draw));
+    if (Recording() && g_draws->size() < kMaxDraws) g_draws->push_back(std::move(draw));
 }
 
 void OnPresent() {
     switch (g_phase.load()) {
         case Phase::kIdle: {
-            // Apply, once no capture is under way: every kept capture, then they are let go.
-            if (!g_applyWanted.exchange(false)) return;
+            // Apply all kept captures once no capture is under way.
             // Kept after the fix too: a later capture adds to them, and one that saw a character
             // only in part is completed by another.
             std::vector<CapturedDraw> draws;
             uint32_t captures = 0;
             {
                 std::lock_guard lock(g_mu);
+                if (g_phase.load() != Phase::kIdle || !g_applyWanted.exchange(false)) return;
                 draws = *g_stored;
                 captures = g_captures;
+                if (captures) g_phase.store(Phase::kAnalysing);
             }
             if (!captures) {
                 LogInfo("auto-fix: no captures kept; Shift+F8 with the broken characters in view");
                 MessageBeep(MB_ICONHAND);
                 return;
             }
-            g_phase.store(Phase::kAnalysing);
             PostJob([draws = std::move(draws), captures]() mutable {
                 Guard("auto-fix", [&] { Run(std::move(draws), captures, true); });
                 g_phase.store(Phase::kIdle);
@@ -286,29 +298,25 @@ void OnPresent() {
             uint32_t captures = 0;
             {
                 std::lock_guard lock(g_mu);
-                const uint32_t number = g_captures++;
+                const bool currentOnly = g_mode == CaptureMode::kCurrent;
+                const uint32_t number = currentOnly ? 0 : g_captures++;
                 for (CapturedDraw& d : *g_draws) {
-                    if (g_stored->size() >= kMaxStored) break;
                     d.capture = number;
                     // Read back by now: kept, as the game may let the image go before the fix.
                     for (BoundImage& b : d.images) {
                         if (!b.measured) b.measured = textures::MeasuredHashOf(b.imageId);
                     }
-                    g_stored->push_back(std::move(d));
+                    if (!currentOnly && g_stored->size() < kMaxStored) g_stored->push_back(std::move(d));
                 }
+                if (currentOnly) all.swap(*g_draws);
+                else all = *g_stored;
                 g_draws->clear();
-                all = *g_stored;
-                captures = g_captures;
+                captures = currentOnly ? 1 : g_captures;
             }
-            if (g_fixAfterCapture.exchange(false)) {
-                // Shift+F8: straight to the fix (the idle phase applies it), no preview.
-                g_applyWanted.store(true);
-                g_phase.store(Phase::kIdle);
-                return;
-            }
+            const bool apply = g_mode != CaptureMode::kPreview;
             g_phase.store(Phase::kAnalysing);
-            PostJob([all = std::move(all), captures]() mutable {
-                Guard("auto-fix", [&] { Run(std::move(all), captures, false); });
+            PostJob([all = std::move(all), captures, apply]() mutable {
+                Guard("auto-fix", [&] { Run(std::move(all), captures, apply); });
                 g_phase.store(Phase::kIdle);
             });
             return;

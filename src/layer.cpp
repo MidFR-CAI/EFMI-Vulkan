@@ -601,11 +601,13 @@ void StartBackground() {
                         MessageBeep(MB_OK);
                     });
                 }
-                if (debugKeys && f10 && !shift) {
+                const bool alt = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+                if (f10 && !shift && !ctrl && !alt) autofix::RequestFix(true);
+                if (debugKeys && f10 && !shift && (ctrl || alt)) {
                     if (ctrl) {
                         autofix::RequestCapture();  // Ctrl+F10: one capture, kept, previewed.
                     } else {
-                        efmi::RequestCapture();  // F10: one frame's draws, frame.log and crossref.log.
+                        efmi::RequestCapture();  // Alt+F10: one frame's draws, frame.log and crossref.log.
                     }
                     MessageBeep(MB_ICONASTERISK);
                 }

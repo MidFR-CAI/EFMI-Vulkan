@@ -224,7 +224,7 @@ int wmain(int argc, wchar_t** argv) {
     while (!(pid = FindProcess())) Sleep(250);
     GetSystemTimeAsFileTime(&started);
     Say(L"Endfield is running (pid %lu, elevated: %s).", pid, Elevated(pid));
-    Say(L"Keys in game: Shift+F8 fix mods (with the broken characters on screen), Shift+F9 mods on/off, Shift+F10 reload mods.");
+    Say(L"Keys in game: F10 update hashes for characters on screen, Shift+F8 fix mods (with the broken characters on screen), Shift+F9 mods on/off, Shift+F10 reload mods.");
     Say(L"Here: F fixes mods, R reloads them.");
 
     // One check that the loader took the layer, then wait for the game to exit.

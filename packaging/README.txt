@@ -32,12 +32,13 @@ How to use
 
 Keys (in game)
 --------------
-Shift+F8      fix mods broken by a game update (also: F in the EFMIVulkan window)
+F10           update hashes from a fresh capture of the characters on screen
+Shift+F8      fix mods using the current and kept captures (also: F in the EFMIVulkan window)
 Shift+F9      mods on or off
 Shift+F10     reload every mod, without restarting the game (also: R in the EFMIVulkan window)
 Mod keys      every mod's own toggle keys work as in XXMI, and are remembered
 
-Debug keys (F10 frame capture, Ctrl+F10 / Ctrl+Shift+F10 auto-fix in two steps, Alt+M
+Debug keys (Alt+F10 frame capture, Ctrl+F10 / Ctrl+Shift+F10 auto-fix in two steps, Alt+M
 magenta textures, Alt+H hide the mods, Alt+N hide one draw, Alt+B bone modes) are off. To
 turn them on, for looking into a mod that does not draw right, create an empty file named
 "debugkeys" in %USERPROFILE%\efmivulkan and start the game again.

@@ -168,7 +168,7 @@ struct SlotReplace {
 void RequestCapture();
 void RequestApply();
 // Shift+F8 (F in the launcher): a capture, then a fix from every capture kept this session.
-void RequestFix();
+void RequestFix(bool currentOnly = false);
 bool ModsOff();          // Mods held off for the capture.
 bool Recording();        // This frame's draws are wanted.
 void OnDraw(CapturedDraw&& draw);

@@ -24,6 +24,7 @@ The layer is registered only while the game runs through `EFMIVulkan.exe`, and a
 
 | Key | Action |
 |---|---|
+| F10 | [Update hashes](#auto-fix) using a fresh capture of the characters on screen |
 | Shift+F8 | [Fix mods](#auto-fix) broken by a game update, from the characters on screen (also F in the EFMIVulkan window) |
 | Shift+F9 | Mods on or off |
 | Shift+F10 | [Reload mods](#reload), without restarting the game (also R in the EFMIVulkan window) |
@@ -38,7 +39,7 @@ For looking into a mod that does not draw right, create an empty file named `deb
 
 | Key | Action |
 |---|---|
-| F10 | One frame's draws to `frame.log` and `crossref.log` |
+| Alt+F10 | One frame's draws to `frame.log` and `crossref.log` |
 | Ctrl+F10 | Auto-fix: keep a capture and preview what it would fix, without writing |
 | Ctrl+Shift+F10 | Auto-fix: fix from the kept captures |
 | Alt+M | Textures a mod replaces turn magenta |
@@ -49,7 +50,8 @@ For looking into a mod that does not draw right, create an empty file named `deb
 ## Auto-fix
 
 Game updates change the hashes mods match on, which breaks mods on DX11 too. With some of the
-broken characters on screen, press Shift+F8 in game (or F in the EFMIVulkan window). Mods go
+broken characters on screen, press F10 to capture and apply just the current scene.
+To include captures already kept this session, press Shift+F8 in game (or F in the EFMIVulkan window). Mods go
 off for a few frames, one frame of the game's own draws is captured and kept for the session,
 and every capture kept so far fixes, per mod. Swap in the next broken characters and press it
 again:
